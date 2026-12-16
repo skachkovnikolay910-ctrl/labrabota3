@@ -1,0 +1,171 @@
+# -*- coding: utf-8 -*-
+import random
+import time
+ 
+PRICE = 10                      # цена товара, руб.
+COINS = {"1": 1, "2": 2, "5": 5}
+EVENTS = ["1", "2", "5", "O"]   # монеты 1, 2, 5 руб. и "O" - кнопка «Отмена / возврат»
+NOTHING = "-"
+ 
+def out_dispense(change):       # выдать товар + сдача
+    return f"T{change}"
+ 
+def out_return(amount):         # вернуть внесённые деньги
+    return f"B{amount}"
+ 
+class MealyMachine:
+    def __init__(self, price=PRICE):
+        self.price = price
+        self.state = 0
+        self.table = self._build_table()
+ 
+    def _build_table(self):
+        table = {}
+        for s in range(self.price):
+            for e in EVENTS:
+                if e == "O":
+                    table[(s, e)] = (0, out_return(s) if s > 0 else NOTHING)
+                else:
+                    total = s + COINS[e]
+                    if total >= self.price:
+                        table[(s, e)] = (0, out_dispense(total - self.price))
+                    else:
+                        table[(s, e)] = (total, NOTHING)
+        return table
+ 
+    def process(self, event):
+        self.state, action = self.table[(self.state, event)]
+        return action
+ 
+class MooreMachine:
+ 
+    def __init__(self, price=PRICE):
+        self.price = price
+        self.state = ("S", 0)
+        self.table = self._build_table()
+        self.outputs = self._build_outputs()
+ 
+    def _build_outputs(self):
+        outputs = {}
+        for s in range(self.price):
+            outputs[("S", s)] = NOTHING
+        for c in range(max(COINS.values())):          # сдача 0..4
+            outputs[("D", c)] = out_dispense(c)
+        for k in range(1, self.price):
+            outputs[("R", k)] = out_return(k)
+        return outputs
+ 
+    def _build_table(self):
+        table = {}
+        for st in self._all_states():
+            # из состояний D и R автомат ведёт себя как из S0 (операция завершена)
+            base = st[1] if st[0] == "S" else 0
+            for e in EVENTS:
+                if e == "O":
+                    table[(st, e)] = ("R", base) if base > 0 else ("S", 0)
+                else:
+                    total = base + COINS[e]
+                    if total >= self.price:
+                        table[(st, e)] = ("D", total - self.price)
+                    else:
+                        table[(st, e)] = ("S", total)
+        return table
+ 
+    def _all_states(self):
+        st = [("S", k) for k in range(self.price)]
+        st += [("D", c) for c in range(max(COINS.values()))]
+        st += [("R", k) for k in range(1, self.price)]
+        return st
+ 
+    def step(self, event):
+        self.state = self.table[(self.state, event)]
+ 
+    def get_output(self):
+        return self.outputs[self.state]
+def run_moore(machine, events):
+    res = []
+    for e in events:
+        machine.step(e)
+        res.append(machine.get_output())
+    return res
+ 
+def run_mealy(machine, events):
+    return [machine.process(e) for e in events]
+ 
+def compare(n=10_000, repeats=50, seed=25):
+    random.seed(seed)
+    events = [random.choice(EVENTS) for _ in range(n)]
+    mealy, moore = MealyMachine(), MooreMachine()
+    # проверка эквивалентности выходов
+    assert run_mealy(MealyMachine(), events) == run_moore(MooreMachine(), events)
+    t_mealy, t_moore = [], []
+    for _ in range(repeats):
+        mealy, moore = MealyMachine(), MooreMachine()
+        t0 = time.perf_counter()
+        run_mealy(mealy, events)
+        t_mealy.append(time.perf_counter() - t0)
+        t0 = time.perf_counter()
+        run_moore(moore, events)
+        t_moore.append(time.perf_counter() - t0)
+    return events, t_mealy, t_moore
+ 
+def markov(word, rules, trace=False):
+ 
+    steps = [word]
+    while True:
+        for i, (left, right, final) in enumerate(rules, 1):
+            pos = word.find(left)           # для пустой левой части pos == 0
+            if pos != -1:
+                word = word[:pos] + right + word[pos + len(left):]
+                steps.append(word)
+                break
+        else:
+            break                            # ни одно правило не применимо
+        if final:
+            break
+    return (word, steps) if trace else word
+ 
+def vending_rules(price=PRICE):
+    return [
+        ("5", "|||||", False),            # 1) монета 5 руб. -> 5 палочек
+        ("2", "||", False),               # 2) монета 2 руб. -> 2 палочки
+        ("1", "|", False),                # 3) монета 1 руб. -> 1 палочка
+        ("|" * price, "ТОВАР", True),     # 4) хватает: товар, остаток - сдача
+        ("", "НЕТ", True),                # 5) не хватает: «НЕТ» + возврат палочек
+    ]
+ 
+def demo():
+    seq = ["2", "5", "5", "O", "1", "5", "2", "2", "O"]
+    mealy, moore = MealyMachine(), MooreMachine()
+    print("Демонстрация (Мили | Мур)")
+    print("№  вход  Мили: состояние -> выход   | Мур: состояние -> выход")
+    for n, e in enumerate(seq, 1):
+        a = mealy.process(e)
+        moore.step(e)
+        m = f"S{mealy.state} -> {a}"
+        r = f"{moore.state[0]}{moore.state[1]} -> {moore.get_output()}"
+        print(f"{n:<3}{e:<6}{m:<14}| {r}")
+ 
+def main():
+    demo()
+    print()
+    events, t_mealy, t_moore = compare(n=10_000, repeats=50)
+    print("Выходы автоматов совпадают на всех 10 000 событиях: OK")
+    for name, t in (("Мили", t_mealy), ("Мур ", t_moore)):
+        print(f"Автомат {name}: min {min(t)*1000:.3f} мс, среднее {sum(t)/len(t)*1000:.3f} мс")
+    print(f"Мур медленнее в {sum(t_moore)/sum(t_mealy):.2f} раза")
+    n_mealy = len(MealyMachine().table) // len(EVENTS)
+    n_moore = len(MooreMachine().table) // len(EVENTS)
+    print(f"Состояний: Мили - {n_mealy}, Мур - {n_moore}")
+    print()
+    rules = vending_rules()
+    for w in ["125", "55", "5521", "222", "", "5555"]:
+        print(f"{w!r:8} -> {markov(w, rules)}")
+    print()
+    res, steps = markov("5521", rules, trace=True)
+    print("Трасса для 5521:")
+    for n, st in enumerate(steps):
+        print(n, st)
+ 
+if __name__ == "__main__":
+    main()
